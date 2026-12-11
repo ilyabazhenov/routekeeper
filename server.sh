@@ -1,7 +1,8 @@
 #!/bin/bash
 # Routekeeper: your own HTTPS proxy (HTTP CONNECT over TLS) on a Debian/Ubuntu server.
 # Caddy with klzgrad's forwardproxy@naive build, Let's Encrypt certificate, proxy closed to anyone
-# without the password, placeholder site, systemd service, BBR, fail2ban for SSH, security updates.
+# without the password, placeholder site, systemd service, BBR, fail2ban for SSH, security updates,
+# and a timer that keeps logins leaving through another proxy fast (setup_chain_check).
 # Safe to re-run: keeps the login and password, restarts Caddy only when something changed.
 #
 # Usage, as root on the server:
@@ -32,13 +33,16 @@
 set -Eeuo pipefail
 
 # Bumped whenever the script changes what it sets up; written on the server, reported by --status.
-SCRIPT_VERSION=4
+SCRIPT_VERSION=5
 CADDY_VERSION="v2.11.2-naive"
 CADDY_SHA256="19eccb7321dd877a5fb4a3dba6ef1b745185188b616c96cc6201f1a1fc0380a8"
 CREDS=/etc/caddy/proxy-credentials
 MARKER=/etc/caddy/routekeeper-script
 # One login per line that leaves through another proxy: login<TAB>password<TAB>upstream URL<TAB>created.
 CHAINS=/etc/caddy/proxy-chains
+# The timer that keeps those logins fast (see setup_chain_check) and its record of Caddy reloads.
+CHAIN_CHECK=/usr/local/lib/routekeeper/chain-check
+CHAIN_LOG=/var/lib/routekeeper/chain-reloads
 
 DOMAIN=""
 NEW_PASSWORD=0
@@ -415,6 +419,118 @@ EOF
   else
     say "Caddy уже настроен, перезапуск не нужен" "Caddy is already set up, no restart needed"
   fi
+  setup_chain_check
+}
+
+# Caddy sends every tunnel of a chain login over one HTTP/2 connection to the other proxy and keeps it
+# while it stays open. When that one connection starts losing packets (seen: a third of them, while new
+# connections on the same route were clean), the whole chain crawls and never recovers. Every 5 minutes
+# a timer pulls 256 KB through each chain login; when one is slow twice in a row it reloads Caddy, which
+# opens new connections for new tunnels and leaves the open ones alone. Installed on every server, so it
+# is already there when the first chain is added; without chains it does nothing.
+setup_chain_check() {
+  local tmp changed=0
+  install -d -m 0755 "${CHAIN_CHECK%/*}" "${CHAIN_LOG%/*}"
+  tmp=$(mktemp)
+  cat > "$tmp" <<'CHECK'
+#!/bin/bash
+# Routekeeper chain check: written by server.sh (https://getroutekeeper.app/server.sh), which overwrites
+# this file when run again. routekeeper-chain-check.timer runs it every 5 minutes.
+#
+# Pulls a small file through every login of /etc/caddy/proxy-chains. Caddy keeps one HTTP/2 connection
+# to each other proxy for all tunnels of a chain, so one bad connection slows the whole chain for good.
+# A login slow twice in a row gets Caddy reloaded: new tunnels then go over new connections, the open
+# ones stay where they are.
+set -uo pipefail
+export LC_ALL=C
+
+CHAINS=/etc/caddy/proxy-chains
+# One line per reload: epoch<TAB>other proxies<TAB>fixed|still_slow. server.sh --status reads it.
+LOG=/var/lib/routekeeper/chain-reloads
+URL=${RK_PROBE_URL:-https://speed.cloudflare.com/__down?bytes=262144}
+BYTES=${RK_PROBE_BYTES:-262144}
+MAX_SECONDS=${RK_MAX_SECONDS:-5}
+# After a reload that didn't help (the other proxy may be down), the next one waits this long.
+BACKOFF=${RK_BACKOFF:-1800}
+
+[ -s "$CHAINS" ] || exit 0
+systemctl is-active -q caddy || exit 0
+DOMAIN=$(sed -n 's/^:443, \(.*\) {$/\1/p' /etc/caddy/Caddyfile | head -1)
+[ -n "$DOMAIN" ] || exit 0
+
+RESULT=""
+# fast LOGIN PASSWORD: did BYTES come through that login within MAX_SECONDS? curl's numbers go to RESULT.
+# The password goes to curl on stdin, never on its command line.
+fast() {
+  local code size secs
+  RESULT=$(curl -s -o /dev/null --max-time $((MAX_SECONDS * 3)) --resolve "$DOMAIN:443:127.0.0.1" \
+    -x "https://$DOMAIN:443" -K - -w '%{http_code} %{size_download} %{time_total}' "$URL" \
+    <<<"proxy-user = \"$1:$2\"" 2>/dev/null) || true
+  read -r code size secs <<<"$RESULT"
+  [ "${code:-000}" = 200 ] && [ "${size:-0}" -ge "$BYTES" ] \
+    && awk -v t="${secs:-999}" -v m="$MAX_SECONDS" 'BEGIN { exit !(t <= m) }'
+}
+
+names=(); logins=(); passwords=()
+while IFS=$'\t' read -r login password upstream _; do
+  [ -n "$login" ] || continue
+  fast "$login" "$password" && continue
+  first=$RESULT
+  sleep 5
+  fast "$login" "$password" && continue
+  echo "${upstream##*@}: slow (code, bytes, seconds: $first; $RESULT)"
+  names+=("${upstream##*@}"); logins+=("$login"); passwords+=("$password")
+done < "$CHAINS"
+[ ${#logins[@]} != 0 ] || exit 0
+
+now=$(date +%s)
+if [ -s "$LOG" ]; then
+  IFS=$'\t' read -r last_at _ last_result < <(tail -n 1 "$LOG")
+  if [ "${last_result:-}" = still_slow ] && [[ ${last_at:-} =~ ^[0-9]+$ ]] && [ $((now - last_at)) -lt "$BACKOFF" ]; then
+    echo "the last reload didn't help, the next one in $(( (BACKOFF - now + last_at) / 60 )) min"
+    exit 0
+  fi
+fi
+echo "reloading Caddy: new tunnels get new connections"
+systemctl reload caddy || { echo "Caddy didn't reload"; exit 1; }
+sleep 2
+result=fixed
+for i in "${!logins[@]}"; do
+  fast "${logins[$i]}" "${passwords[$i]}" || { result=still_slow; echo "${names[$i]}: still slow ($RESULT)"; }
+done
+printf '%s\t%s\t%s\n' "$now" "$(IFS=,; echo "${names[*]}")" "$result" >> "$LOG"
+tail -n 200 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+echo "after the reload: $result"
+CHECK
+  put "$tmp" "$CHAIN_CHECK" 0755 || true
+
+  tmp=$(mktemp)
+  cat > "$tmp" <<EOF
+[Unit]
+Description=Routekeeper: keep the logins that leave through another proxy fast
+After=caddy.service
+
+[Service]
+Type=oneshot
+ExecStart=$CHAIN_CHECK
+EOF
+  put "$tmp" /etc/systemd/system/routekeeper-chain-check.service 0644 && changed=1
+  tmp=$(mktemp)
+  cat > "$tmp" <<'EOF'
+[Unit]
+Description=Routekeeper: check the logins that leave through another proxy every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+  put "$tmp" /etc/systemd/system/routekeeper-chain-check.timer 0644 && changed=1
+  [ "$changed" = 0 ] || systemctl daemon-reload
+  systemctl enable -q --now routekeeper-chain-check.timer 2>/dev/null || true
 }
 
 setup_bbr() {
@@ -604,10 +720,10 @@ uninstall() {
     die uninstall_foreign "Caddy на этом сервере ставил не Routekeeper, удалять его скрипт не будет." "Caddy on this server wasn't set up by Routekeeper, the script won't remove it."
   fi
   step uninstall "Удаление прокси" "Removing the proxy"
-  systemctl disable --now -q caddy 2>/dev/null || true
-  rm -f /etc/systemd/system/caddy.service
+  systemctl disable --now -q caddy routekeeper-chain-check.timer 2>/dev/null || true
+  rm -f /etc/systemd/system/caddy.service /etc/systemd/system/routekeeper-chain-check.service /etc/systemd/system/routekeeper-chain-check.timer
   systemctl daemon-reload
-  rm -rf /etc/caddy /var/www/site /var/lib/caddy /usr/local/bin/caddy
+  rm -rf /etc/caddy /var/www/site /var/lib/caddy /usr/local/bin/caddy "${CHAIN_CHECK%/*}" "${CHAIN_LOG%/*}"
   userdel caddy 2>/dev/null || true
   say "Прокси удалён. BBR, fail2ban и автообновления остались: они полезны и без прокси." \
       "The proxy is removed. BBR, fail2ban and automatic updates stay: they're useful without the proxy too."
@@ -803,6 +919,7 @@ check_only() {
 # --status: what the installed proxy looks like now.
 status_only() {
   local domain caddy="absent" version="null" cert="null" f2b="absent" banned="null" bbr=false updates=false script="null" chains=0
+  local chain_check=false reloads=0 reloaded="null"
   domain=$(installed_domain)
   if [ -n "$domain" ] && ! foreign_caddy; then
     caddy=$(systemctl is-active caddy 2>/dev/null || true)
@@ -817,6 +934,14 @@ status_only() {
     [ ! -r "$MARKER" ] || script=$(tr -dc '0-9' < "$MARKER")
     [ -n "$script" ] || script="null"
     [ ! -f "$CHAINS" ] || chains=$(grep -c . "$CHAINS" || true)
+    systemctl is-active -q routekeeper-chain-check.timer 2>/dev/null && chain_check=true
+    if [ -s "$CHAIN_LOG" ]; then
+      local week last
+      week=$(( $(date +%s) - 7 * 86400 ))
+      reloads=$(awk -F'\t' -v w="$week" '$1 ~ /^[0-9]+$/ && $1 >= w' "$CHAIN_LOG" | grep -c . || true)
+      last=$(tail -n 1 "$CHAIN_LOG" | cut -f1)
+      [[ ! $last =~ ^[0-9]+$ ]] || reloaded=$(json_str "$(date -u -d "@$last" +%Y-%m-%dT%H:%M:%SZ)")
+    fi
   fi
   if command -v fail2ban-client >/dev/null; then
     f2b=$(systemctl is-active fail2ban 2>/dev/null || true)
@@ -827,9 +952,10 @@ status_only() {
   fi
   [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)" = bbr ] && bbr=true
   grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null && updates=true
-  printf '{"installed":%s,"domain":%s,"caddy":%s,"version":%s,"certNotAfter":%s,"script":%s,"latestScript":%s,"fail2ban":%s,"banned":%s,"bbr":%s,"updates":%s,"chains":%s}\n' \
+  printf '{"installed":%s,"domain":%s,"caddy":%s,"version":%s,"certNotAfter":%s,"script":%s,"latestScript":%s,"fail2ban":%s,"banned":%s,"bbr":%s,"updates":%s,"chains":%s,"chainCheck":%s,"chainReloads":%s,"chainReloadedAt":%s}\n' \
     "$([ -n "$domain" ] && ! foreign_caddy && echo true || echo false)" "$([ -n "$domain" ] && json_str "$domain" || echo null)" \
-    "$(json_str "$caddy")" "$version" "$cert" "$script" "$SCRIPT_VERSION" "$(json_str "$f2b")" "$banned" "$bbr" "$updates" "$chains"
+    "$(json_str "$caddy")" "$version" "$cert" "$script" "$SCRIPT_VERSION" "$(json_str "$f2b")" "$banned" "$bbr" "$updates" "$chains" \
+    "$chain_check" "$reloads" "$reloaded"
 }
 
 main() {

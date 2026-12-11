@@ -126,6 +126,13 @@
     </nav></details>
 <p class="lead-in">Routekeeper offers to update by itself when a new version comes out: see <a href="../../../en/docs/maintenance/#update">Updates</a>. All builds are on <a href="https://github.com/ilyabazhenov/routekeeper/releases">GitHub Releases</a>.</p>
 
+<h2 id="v0-6-2">0.6.2 — December 11, 2026</h2>
+<p>Build 18.</p>
+<ul>
+  <li><b>The backup route no longer stays slow.</b> The connection between your two servers could start losing packets over time and stayed slow until Caddy was restarted by hand. Now the server checks the backup route’s speed every 5 minutes and, if it has slowed down, opens a new connection to the other server. Downloads in progress aren’t cut. To turn the check on, click <span class="ui">Update Server</span> in the card of the server the backup route goes through. See <a href="../../../en/docs/server/#chain">Backup route</a>.</li>
+  <li>The server card has a new line, <span class="ui">Backup route repaired this week</span>: how many times the server opened a new connection. If the number keeps growing, the link between the servers is unstable.</li>
+</ul>
+
 <h2 id="v0-6-1">0.6.1 — November 19, 2026</h2>
 <p>Build 17.</p>
 <ul>
