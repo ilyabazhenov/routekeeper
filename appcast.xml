@@ -3,28 +3,28 @@
     <channel>
         <title>Routekeeper</title>
         <item>
-            <title>0.6.1</title>
-            <pubDate>Thu, 19 Nov 2026 21:29:44 +0400</pubDate>
+            <title>0.6.2</title>
+            <pubDate>Fri, 11 Dec 2026 10:13:45 +0300</pubDate>
             <link>https://getroutekeeper.app/</link>
             <sparkle:informationalUpdate>
                 <sparkle:belowVersion>11</sparkle:belowVersion>
             </sparkle:informationalUpdate>
-            <sparkle:version>17</sparkle:version>
-            <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>0.6.2</sparkle:shortVersionString>
             <description xml:lang="ru"><![CDATA[<p><b>При установке сетевое расширение обновится и перезапустится.</b> Соединения через прокси прервутся, а новые в течение пары секунд могут пойти напрямую, мимо прокси. Приложения, которым важно не выйти в сеть мимо прокси, лучше закрыть до установки.</p>
-<p>Сборка 17.</p>
+<p>Сборка 18.</p>
 <ul>
-  <li><b>Прокси больше не зависает, когда приложение открывает сотни соединений разом.</b> Так делает, например, Claude Code при запуске: скачивает плагины и навыки параллельно. Раньше после такого всплеска сетевое расширение минутами загружало процессор, а все приложения через прокси теряли связь, пока всплески не прекращались. Теперь сотни соединений поднимаются за секунду-две.</li>
-  <li>В окне вопроса выбор срока и адреса больше не выходит за края окна, даже при длинном имени хоста.</li>
+  <li><b>Запасной путь больше не замедляется насовсем.</b> Соединение между двумя вашими серверами могло со временем начать терять пакеты и оставалось медленным, пока Caddy не перезапустят вручную. Теперь сервер раз в 5 минут проверяет скорость запасного пути и, если он замедлился, открывает новое соединение до другого сервера. Уже идущие загрузки не обрываются. Чтобы проверка заработала, нажмите <span class="ui">Обновить сервер</span> в карточке сервера, через который идёт запасной путь. См. <a href="https://getroutekeeper.app/docs/server/#chain">«Запасной путь»</a>.</li>
+  <li>В карточке сервера появилась строка <span class="ui">Запасной путь восстанавливался за неделю</span>: сколько раз сервер открывал новое соединение. Если число растёт, связь между серверами нестабильна.</li>
 </ul>]]></description>
             <description xml:lang="en"><![CDATA[<p><b>Installing the update also updates and restarts the network extension.</b> Connections through the proxy break, and for a couple of seconds new ones may go direct, around the proxy. Quit the apps that must not go online around the proxy before you install it.</p>
-<p>Build 17.</p>
+<p>Build 18.</p>
 <ul>
-  <li><b>The proxy no longer stalls when an app opens hundreds of connections at once.</b> Claude Code, for one, does so at launch, downloading plugins and skills in parallel. After such a burst the network extension used to keep the CPU busy for minutes, and every app on the proxy lost its connection until the bursts stopped. Now hundreds of connections come up in a second or two.</li>
-  <li>In the prompt, the duration and destination choices no longer run past the window’s edges, even for a long host name.</li>
+  <li><b>The backup route no longer stays slow.</b> The connection between your two servers could start losing packets over time and stayed slow until Caddy was restarted by hand. Now the server checks the backup route’s speed every 5 minutes and, if it has slowed down, opens a new connection to the other server. Downloads in progress aren’t cut. To turn the check on, click <span class="ui">Update Server</span> in the card of the server the backup route goes through. See <a href="https://getroutekeeper.app/en/docs/server/#chain">Backup route</a>.</li>
+  <li>The server card has a new line, <span class="ui">Backup route repaired this week</span>: how many times the server opened a new connection. If the number keeps growing, the link between the servers is unstable.</li>
 </ul>]]></description>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/ilyabazhenov/routekeeper/releases/download/v0.6.1/Routekeeper.dmg" length="24716295" type="application/octet-stream" sparkle:edSignature="osZamwRuAY8uyuXGbeXpivAhL9dsZTMB8z/WsC2/YNfi78KYXSyCcO63b64iy4Lqh+vW0eTt22YPKvR25RN9Bw=="/>
+            <enclosure url="https://github.com/ilyabazhenov/routekeeper/releases/download/v0.6.2/Routekeeper.dmg" length="24727068" type="application/octet-stream" sparkle:edSignature="51kAL7WRYUXHPJM1UbI9jjYeVClJtFWDJQpk2rYtQwIE06DoyKdQ9El4bCO1mxgUvjUlsZXFrZuBEDmwkYE7Cw=="/>
         </item>
     </channel>
 </rss>
